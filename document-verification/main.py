@@ -577,7 +577,7 @@ def _valid_date_candidate(year, month, day):
         return None
 
 
-def extract_dob_candidates(ocr_text):
+def _extract_calendar_date_candidates(ocr_text):
     """
     Extract recognizable calendar dates from OCR text.
 
@@ -705,6 +705,51 @@ def extract_dob_candidates(ocr_text):
     return candidates
 
 
+def extract_dob_candidates(ocr_text):
+    """
+    Extract dates only from the text associated with an explicit DOB field.
+
+    OCR text may also contain issue, expiry, and registration dates. To avoid
+    treating those dates as a birth date, this function requires a recognizable
+    DOB label and limits date parsing to the text immediately following it.
+    """
+    if not ocr_text:
+        return set()
+
+    text = str(ocr_text).upper()
+
+    dob_label_pattern = re.compile(
+        r"(?<![A-Z0-9])(?:DATE\s+OF\s+BIRTH|BIRTH\s+DATE|"
+        r"BIRTHDATE|DOB|PETSA\s+NG\s+KAPANGANAKAN)(?![A-Z0-9])"
+    )
+
+    next_field_pattern = re.compile(
+        r"(?<![A-Z0-9])(?:DATE\s+ISSUED|ISSUE\s+DATE|"
+        r"DATE\s+OF\s+ISSUE|EXPIRY\s+DATE|EXPIRATION\s+DATE|"
+        r"DATE\s+OF\s+EXPIRY|VALID\s+UNTIL|DATE\s+EXPIRES|"
+        r"PLACE\s+OF\s+BIRTH|PLACE\s+OF\s+ISSUE|"
+        r"DATE\s+OF\s+REGISTRATION|DATE\s+REGISTERED|"
+        r"ADDRESS|NATIONALITY|SEX|GENDER)(?![A-Z0-9])"
+    )
+
+    candidates = set()
+
+    for label_match in dob_label_pattern.finditer(text):
+        value_start = label_match.end()
+        value_end = min(len(text), value_start + 100)
+        following_text = text[value_start:value_end]
+
+        next_field = next_field_pattern.search(following_text)
+        if next_field:
+            following_text = following_text[:next_field.start()]
+
+        candidates.update(
+            _extract_calendar_date_candidates(following_text)
+        )
+
+    return candidates
+
+
 def check_dob(
     date_of_birth,
     ocr_text
@@ -733,31 +778,13 @@ def check_dob(
 
     candidates = extract_dob_candidates(ocr_text)
 
-    if expected_dob in candidates:
-        return True
-
-    # Do not guess between numeric formats such as 04/05/1964.
-    # If OCR produces more than one valid interpretation and none
-    # matches the applicant, the result is uncertain.
-    if len(candidates) > 1:
+    # No DOB-labelled date, or more than one possible DOB interpretation,
+    # is inconclusive and must be reviewed by OSCA staff.
+    if len(candidates) != 1:
         return None
 
-    if len(candidates) == 1:
-        return False
-
-    # Retain support for OCR output that captures a complete date
-    # in one of the expected textual formats but not as a tokenized
-    # date candidate.
-    for variant in generate_dob_variants(expected_dob):
-        normalized_variant = normalize_value(variant)
-        normalized_text = normalize_value(ocr_text)
-
-        if normalized_variant and normalized_variant in normalized_text:
-            return True
-
-    # OCR may have missed or distorted the handwritten month/day.
-    # Absence of a readable date is not evidence of a mismatch.
-    return None
+    candidate = next(iter(candidates))
+    return candidate == expected_dob
 
 
 # ============================================================
